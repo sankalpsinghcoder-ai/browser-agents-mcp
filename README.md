@@ -14,8 +14,6 @@ Browser Agents MCP is a small server that lets an AI assistant (like Claude) **u
 
 You run it on your computer, connect your AI app to it, and then simply tell the AI things like *"Go to this website and find the cheapest laptop."* A Chrome window opens and you can **watch the AI work**.
 
-It uses **MCP (Model Context Protocol)**, the standard way AI apps connect to tools.
-
 ---
 
 ## Table of Contents
