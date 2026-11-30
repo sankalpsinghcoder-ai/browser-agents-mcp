@@ -16,7 +16,6 @@ An MCP (Model Context Protocol) server that gives AI assistants full control of 
 - Persistent browser profiles (cookies, logins survive restarts)
 - Human-like mouse movement, typing, and scrolling
 - Stealth mode to reduce bot detection
-- Automatic CAPTCHA detection and solving (reCAPTCHA v2, hCaptcha, Turnstile, image CAPTCHAs via 2Captcha)
 - Built-in identity vault with temporary email inboxes for signup and signin flows
 - In-memory agent-to-agent messaging
 - High-level `browser_task` tool to run a sequence of actions in one call
@@ -29,7 +28,6 @@ An MCP (Model Context Protocol) server that gives AI assistants full control of 
 - Node.js 18 or higher
 - Git
 - Chromium (installed automatically by Playwright)
-- Optional: a 2Captcha API key for CAPTCHA solving
 
 ---
 
@@ -100,8 +98,7 @@ Expected response:
   "status": "ok",
   "service": "web-agent-mcp",
   "version": "0.3.0",
-  "sessions": [],
-  "captchaEnabled": false
+  "sessions": []
 }
 ```
 
