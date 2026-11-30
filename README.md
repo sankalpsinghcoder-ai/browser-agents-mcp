@@ -13,7 +13,7 @@ An MCP (Model Context Protocol) server that gives AI assistants full control of 
 
 ## Features
 
-- 42 browser automation tools exposed over MCP
+- 39 browser automation tools exposed over MCP
 - Multi-agent support with isolated sessions per `agentId`
 - Persistent browser profiles (cookies, logins survive restarts)
 - Human-like mouse movement, typing, and scrolling
