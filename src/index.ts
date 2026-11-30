@@ -21,8 +21,6 @@ chromium.use(StealthPlugin());
 // --- CONFIG
 
 const PORT = Number(process.env.PORT || 3000);
-const CAPTCHA_KEY = process.env.CAPTCHA_API_KEY || "";
-const CAPTCHA_ENABLED = Boolean(CAPTCHA_KEY);
 const PROFILES_DIR = path.resolve(process.env.PROFILES_DIR || "./profiles");
 const VAULT_DIR = path.resolve(process.env.VAULT_DIR || "./vault");
 
@@ -329,203 +327,6 @@ function textResponse(text: string) {
 const agentIdSchema = z
   .string()
   .min(1);
-
-
-// --- CAPTCHA MODULE
-
-type CaptchaType =
-  | "recaptcha_v2"
-  | "recaptcha_v3"
-  | "hcaptcha"
-  | "turnstile"
-  | "image"
-  | "none";
-
-async function detectCaptcha(page: Page): Promise<CaptchaType> {
-  return (await page.evaluate(() => {
-    if (document.querySelector("iframe[src*='recaptcha/api2/anchor']"))
-      return "recaptcha_v2";
-    if (document.querySelector("iframe[src*='recaptcha/api2/bframe']"))
-      return "recaptcha_v2";
-    if (document.querySelector("iframe[src*='hcaptcha.com']")) return "hcaptcha";
-    if (document.querySelector("iframe[src*='challenges.cloudflare.com']"))
-      return "turnstile";
-    if (
-      document.querySelector(
-        "img[src*='captcha'], #captcha-image, .captcha-img"
-      )
-    )
-      return "image";
-    return "none";
-  })) as CaptchaType;
-}
-
-async function getSiteKey(page: Page): Promise<string | null> {
-  return page.evaluate(() => {
-    const el = document.querySelector("[data-sitekey]") as HTMLElement | null;
-    return el?.getAttribute("data-sitekey") || null;
-  });
-}
-
-async function solve2Captcha(params: Record<string, string>): Promise<string> {
-  if (!CAPTCHA_ENABLED) throw new Error("CAPTCHA_API_KEY not configured");
-
-  const submit = await axios.post("https://2captcha.com/in.php", null, {
-    params: { key: CAPTCHA_KEY, json: 1, ...params },
-  });
-
-  if (submit.data.status !== 1)
-    throw new Error(`2captcha submit: ${submit.data.request}`);
-
-  const id = submit.data.request;
-
-  for (let i = 0; i < 60; i++) {
-    await new Promise((r) => setTimeout(r, 5000));
-    const res = await axios.get("https://2captcha.com/res.php", {
-      params: { key: CAPTCHA_KEY, action: "get", id, json: 1 },
-    });
-    if (res.data.status === 1) return res.data.request as string;
-    if (res.data.request !== "CAPCHA_NOT_READY")
-      throw new Error(`2captcha poll: ${res.data.request}`);
-  }
-  throw new Error("CAPTCHA timeout");
-}
-
-async function injectRecaptcha(page: Page, token: string) {
-  await page.evaluate((t) => {
-    document
-      .querySelectorAll<HTMLTextAreaElement>(
-        "#g-recaptcha-response, textarea[name='g-recaptcha-response']"
-      )
-      .forEach((ta) => {
-        ta.style.display = "block";
-        ta.value = t;
-      });
-    const cfg = (window as any).___grecaptcha_cfg;
-    if (cfg?.clients) {
-      for (const c of Object.values(cfg.clients)) {
-        for (const v of Object.values(c as any)) {
-          const cb = (v as any)?.callback;
-          if (typeof cb === "function") cb(t);
-        }
-      }
-    }
-  }, token);
-}
-
-async function injectHCaptcha(page: Page, token: string) {
-  await page.evaluate((t) => {
-    document
-      .querySelectorAll<HTMLTextAreaElement>(
-        "textarea[name='h-captcha-response'], textarea[name='g-recaptcha-response']"
-      )
-      .forEach((ta) => (ta.value = t));
-    const cb = (window as any).__hcaptchaCallback;
-    if (typeof cb === "function") cb(t);
-  }, token);
-}
-
-async function injectTurnstile(page: Page, token: string) {
-  await page.evaluate((t) => {
-    document
-      .querySelectorAll<HTMLInputElement>("input[name='cf-turnstile-response']")
-      .forEach((i) => (i.value = t));
-    const cb = (window as any).turnstileCallback;
-    if (typeof cb === "function") cb(t);
-  }, token);
-}
-
-async function tryCheckboxClick(page: Page): Promise<boolean> {
-  try {
-    const iframe = page.frameLocator(
-      "iframe[title*='reCAPTCHA'], iframe[src*='recaptcha/api2/anchor']"
-    );
-    const checkbox = iframe.locator("#recaptcha-anchor");
-    if ((await checkbox.count()) === 0) return false;
-
-    const box = await checkbox.boundingBox();
-    if (!box) return false;
-
-    await humanMoveTo(page, box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(rnd(120, 320));
-    await page.mouse.down();
-    await page.waitForTimeout(rnd(40, 120));
-    await page.mouse.up();
-
-    await page.waitForTimeout(3000);
-
-    return await page.evaluate(() => {
-      const ta = document.querySelector<HTMLTextAreaElement>(
-        "#g-recaptcha-response"
-      );
-      return !!(ta && ta.value.length > 20);
-    });
-  } catch {
-    return false;
-  }
-}
-
-async function solveCaptcha(
-  page: Page
-): Promise<{ type: CaptchaType; token?: string; solved: boolean }> {
-  const type = await detectCaptcha(page);
-  if (type === "none") return { type, solved: false };
-
-  const url = page.url();
-  const sitekey = await getSiteKey(page);
-
-  if (type === "recaptcha_v2") {
-    const ok = await tryCheckboxClick(page);
-    if (ok) return { type, solved: true };
-
-    if (!sitekey) return { type, solved: false };
-    const token = await solve2Captcha({
-      method: "userrecaptcha",
-      googlekey: sitekey,
-      pageurl: url,
-    });
-    await injectRecaptcha(page, token);
-    return { type, token, solved: true };
-  }
-
-  if (type === "hcaptcha") {
-    if (!sitekey) return { type, solved: false };
-    const token = await solve2Captcha({
-      method: "hcaptcha",
-      sitekey,
-      pageurl: url,
-    });
-    await injectHCaptcha(page, token);
-    return { type, token, solved: true };
-  }
-
-  if (type === "turnstile") {
-    if (!sitekey) return { type, solved: false };
-    const token = await solve2Captcha({
-      method: "turnstile",
-      sitekey,
-      pageurl: url,
-    });
-    await injectTurnstile(page, token);
-    return { type, token, solved: true };
-  }
-
-  if (type === "image") {
-    const img = page.locator("img[src*='captcha'], #captcha-image").first();
-    const buf = await img.screenshot();
-    const token = await solve2Captcha({
-      method: "base64",
-      body: buf.toString("base64"),
-    });
-    const input = page
-      .locator("input[name*='captcha'], #captcha-input")
-      .first();
-    await input.fill(token).catch(() => {});
-    return { type, token, solved: true };
-  }
-
-  return { type, solved: false };
-}
 
 
 // --- IDENTITY VAULT
@@ -1727,8 +1528,7 @@ const httpServer = createServer(async (req, res) => {
           status: "ok",
           service: "web-agent-mcp",
           version: "0.3.0",
-          sessions: sessions.list(),
-          captchaEnabled: CAPTCHA_ENABLED,
+          sessions: sessions.list()
         })
       );
       return;
@@ -1761,7 +1561,6 @@ const httpServer = createServer(async (req, res) => {
 httpServer.listen(PORT, "0.0.0.0", () => {
   console.log(`Web Agent MCP v0.3.0 running on port ${PORT}`);
   console.log(`MCP endpoint: http://localhost:${PORT}/mcp`);
-  console.log(`CAPTCHA solving: ${CAPTCHA_ENABLED ? "enabled" : "disabled"}`);
 });
 
 
