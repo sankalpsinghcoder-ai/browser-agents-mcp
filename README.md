@@ -1,4 +1,4 @@
-![Banner](banner.png)
+![Banner](bamcp.png)
 
 # Browser Agents MCP
 **Upgraded version of [web-agent-mcp](https://github.com/sankalpsinghcoder-ai/web-agent-mcp)**
