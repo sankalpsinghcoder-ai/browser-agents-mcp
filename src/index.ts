@@ -27,8 +27,39 @@ const VAULT_DIR = path.resolve(process.env.VAULT_DIR || "./vault");
 const INTERACTIVE =
   "button, input, textarea, select, a, [role='button'], [role='link'], [contenteditable='true']";
 
+// Default rules
+
+const AGENT_RULES = `
+You control a real browser through the web-agent tools. Follow these rules every time, without being reminded.
+
+STARTING
+- Always pass the same agentId for one task (use a short name like "main"). Use a different agentId only when the user asks for a separate browser.
+- Start with browser_navigate to the site, then browser_inspect (or browser_read) to see the page before acting.
+
+ACTING LIKE A HUMAN
+- Use browser_click, browser_type, browser_fill_form and browser_scroll. They already move, click and type at human speed. Never use JavaScript shortcuts or skip them.
+- Go step by step: inspect the page, act, then inspect again to confirm it worked. Element index numbers change after every page change, so re-inspect before using an index.
+- Always scroll down with browser_scroll in steps (about 500-700px) so the user can watch, instead of relying only on browser_read.
+- Use browser_wait or browser_wait_for_element when a page is loading. Do not rapid-fire actions.
+- Do not open many pages at once. Keep work to one or two tabs.
+
+SAFETY
+- If a CAPTCHA, login wall or verification step appears, stop and tell the user what you see. Do not try to get around it.
+- Do not enter payment details or personal data unless the user gave them in this chat.
+- Never invent results. If something fails, tell the user what happened.
+
+FINISHING
+- When the task is done, close every tab you opened with browser_close_tab, keeping at most one blank tab.
+- Close the whole session with browser_session action "close" when the user's work is complete, unless they say they will continue.
+- End with a short summary of what you did and what you found.
+`;
+
+
 function buildServer(): McpServer {
-  const server = new McpServer({ name: "web-agent", version: "0.3.0" });
+  const server = new McpServer(
+  { name: "web-agent", version: "0.3.0" },
+  { instructions: AGENT_RULES }
+);
 
   const _origRegisterTool = server.registerTool.bind(server);
   (server as any).registerTool = (name: string, config: any, handler: any) => {
@@ -118,6 +149,12 @@ async function humanType(page: Page, selector: string, text: string) {
 }
 
 async function humanScroll(page: Page, amount: number) {
+  // the wheel scrolls whatever is under the mouse, so make sure the mouse is over the page
+  if (!(page as any).__mousePos) {
+    const vp = page.viewportSize() ?? { width: 1280, height: 800 };
+    await humanMoveTo(page, vp.width / 2 + rnd(-100, 100), vp.height / 2 + rnd(-100, 100));
+  }
+
   const dir = amount > 0 ? 1 : -1;
   const total = Math.abs(amount);
   const chunk = 80;
@@ -158,6 +195,50 @@ const stealthInitScript = () => {
         : origQuery(parameters);
   } catch {}
 };
+
+
+// --- VISIBLE CURSOR OVERLAY
+
+const cursorInitScript = () => {
+  if (window.top !== window) return; // main page only, not iframes
+
+  const install = () => {
+    if (document.getElementById("__agent_cursor")) return;
+    const c = document.createElement("div");
+    c.id = "__agent_cursor";
+    c.style.cssText =
+      "position:fixed;top:0;left:0;width:18px;height:18px;margin:-9px 0 0 -9px;" +
+      "border-radius:50%;background:rgba(255,60,60,0.85);border:2px solid #fff;" +
+      "box-shadow:0 0 6px rgba(0,0,0,0.5);z-index:2147483647;pointer-events:none;";
+    document.documentElement.appendChild(c);
+
+    window.addEventListener(
+      "mousemove",
+      (e) => {
+        c.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
+      },
+      true
+    );
+    window.addEventListener(
+      "mousedown",
+      () => {
+        c.style.background = "rgba(255,200,0,0.95)";
+      },
+      true
+    );
+    window.addEventListener(
+      "mouseup",
+      () => {
+        c.style.background = "rgba(255,60,60,0.85)";
+      },
+      true
+    );
+  };
+
+  if (document.documentElement) install();
+  else document.addEventListener("DOMContentLoaded", install);
+};
+
 
 // --- SESSION MANAGER
 
@@ -209,6 +290,7 @@ class BrowserSession {
     });
 
     await this.context.addInitScript(stealthInitScript);
+    await this.context.addInitScript(cursorInitScript);
 
     for (const page of this.context.pages()) {
       this._attach(page);
