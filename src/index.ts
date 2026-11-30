@@ -1,6 +1,5 @@
 /*
-   Multi-agent browser automation with human-like behavior,
-   CAPTCHA solving, identity vault, and agent messaging.
+   Multi-agent browser automation with human-like behavior, identity vault, and agent messaging.
    Note: Some tools are made by AI and checked before committing the code.
 */
 
@@ -24,39 +23,29 @@ const PORT = Number(process.env.PORT || 3000);
 const PROFILES_DIR = path.resolve(process.env.PROFILES_DIR || "./profiles");
 const VAULT_DIR = path.resolve(process.env.VAULT_DIR || "./vault");
 
-const server = new McpServer({
-  name: "web-agent",
-  version: "0.3.0",
-});
+// one shared selector so click/type/select all use the same index numbers
+const INTERACTIVE =
+  "button, input, textarea, select, a, [role='button'], [role='link'], [contenteditable='true']";
 
+function buildServer(): McpServer {
+  const server = new McpServer({ name: "web-agent", version: "0.3.0" });
 
-// --- ZOD 3 : JSON SCHEMA WRAPPER
-
-const _origRegisterTool = server.registerTool.bind(server);
-(server as any).registerTool = (name: string, config: any, handler: any) => {
-  const rawSchema = config?.inputSchema;
-  
-  // Ensure we have a Zod object schema
-  const zodObj = rawSchema instanceof z.ZodType 
-    ? rawSchema 
-    : z.object(rawSchema || {});
-
-  // Convert Zod 3 schema to standard JSON Schema Draft-07
-  const jsonSchema = zodToJsonSchema(zodObj, {
-    target: "jsonSchema7",
-    $refStrategy: "none",
-  }) as any;
-
-  // Clean top-level schema metadata for MCP compatibility
-  delete jsonSchema.$schema;
-
-  // Wrap with MCP SDK's native fromJsonSchema helper
-  config = {
-    ...config,
-    inputSchema: fromJsonSchema(jsonSchema),
+  const _origRegisterTool = server.registerTool.bind(server);
+  (server as any).registerTool = (name: string, config: any, handler: any) => {
+    const rawSchema = config?.inputSchema;
+    const zodObj =
+      rawSchema instanceof z.ZodType ? rawSchema : z.object(rawSchema || {});
+    const jsonSchema = zodToJsonSchema(zodObj, {
+      target: "jsonSchema7",
+      $refStrategy: "none",
+    }) as any;
+    delete jsonSchema.$schema;
+    config = { ...config, inputSchema: fromJsonSchema(jsonSchema) };
+    return _origRegisterTool(name, config, handler);
   };
 
-  return _origRegisterTool(name, config, handler);
+  registerAllTools(server);
+  return server;
 };
 
 
@@ -420,6 +409,8 @@ async function waitForEmail(
 
 const inbox = new Map<string, string[]>();
 
+function registerAllTools(server: McpServer) {
+   
 // --- NAVIGATION TOOLS
 
 server.registerTool(
@@ -495,11 +486,7 @@ server.registerTool(
   async ({ agentId, index }) => {
     const s = await sessions.getOrCreate(agentId);
     const p = s.getPage();
-    const locator = p
-      .locator(
-        "button, input, textarea, select, a, [role='button'], [role='link'], [contenteditable='true']"
-      )
-      .nth(index);
+    const locator = p.locator(INTERACTIVE).nth(index);
 
     await humanClickLocator(p, locator);
     return textResponse(`Clicked element ${index}`);
@@ -519,8 +506,8 @@ server.registerTool(
   async ({ agentId, index, text }) => {
     const s = await sessions.getOrCreate(agentId);
     const p = s.getPage();
-    const locator = p.locator("input, textarea, [contenteditable='true']").nth(index);
-
+    const locator = p.locator(INTERACTIVE).nth(index);
+     
     await locator.scrollIntoViewIfNeeded().catch(() => {});
     await humanClickLocator(p, locator);
     await p.waitForTimeout(rnd(150, 400));
@@ -550,7 +537,8 @@ server.registerTool(
   async ({ agentId, index, value }) => {
     const s = await sessions.getOrCreate(agentId);
     const p = s.getPage();
-    const locator = p.locator("select").nth(index);
+    const locator = p.locator(INTERACTIVE).nth(index);
+     
     await locator.selectOption(value);
     return textResponse(`Selected ${value}`);
   }
@@ -566,7 +554,7 @@ server.registerTool(
       amount: z.number().int().positive().default(700),
     },
   },
-  async ({ agentId, direction, amount }) => {
+  async ({ agentId, direction, amount = 700 }) => {
     const s = await sessions.getOrCreate(agentId);
     const p = s.getPage();
     await humanScroll(p, direction === "down" ? amount : -amount);
@@ -1267,7 +1255,7 @@ server.registerTool(
   "account_signup",
   {
     description:
-      "Fill a signup form using the agent's identity, then auto-solve CAPTCHA and submit.",
+      "Fill a signup form using the agent's identity, then submit.",
     inputSchema: {
       agentId: agentIdSchema,
       emailSelector: z.string(),
@@ -1299,16 +1287,6 @@ server.registerTool(
       for (const f of extraFields) await humanType(p, f.selector, f.value);
     }
 
-    // Try checkbox tick, else full solve
-    const ticked = await tryCheckboxClick(p);
-    if (!ticked) {
-      try {
-        await solveCaptcha(p);
-      } catch (e) {
-        // continue even if captcha fails; user may handle manually
-      }
-    }
-
     await humanClickLocator(p, p.locator(submitSelector).first());
     await p.waitForTimeout(3000);
 
@@ -1338,13 +1316,6 @@ server.registerTool(
 
     await humanType(p, emailSelector, id.email);
     await humanType(p, passwordSelector, id.password);
-
-    const ticked = await tryCheckboxClick(p);
-    if (!ticked) {
-      try {
-        await solveCaptcha(p);
-      } catch {}
-    }
 
     await humanClickLocator(p, p.locator(submitSelector).first());
     await p.waitForTimeout(3000);
@@ -1412,7 +1383,6 @@ const taskActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("back") }),
   z.object({ action: z.literal("forward") }),
   z.object({ action: z.literal("reload") }),
-  z.object({ action: z.literal("solve_captcha") }),
 ]);
 
 server.registerTool(
@@ -1481,7 +1451,7 @@ server.registerTool(
           break;
 
         case "scroll":
-          await humanScroll(p, action.direction === "down" ? action.amount : -action.amount);
+          await humanScroll(p, action.direction === "down" ? (action.amount ?? 700) : -(action.amount ?? 700));
           results.push({ action: "scroll", direction: action.direction });
           break;
 
@@ -1499,12 +1469,6 @@ server.registerTool(
           await p.reload({ waitUntil: "domcontentloaded", timeout: 30000 });
           results.push({ action: "reload", url: p.url() });
           break;
-
-        case "solve_captcha": {
-          const r = await solveCaptcha(p);
-          results.push({ action: "solve_captcha", ...r });
-          break;
-        }
       }
     }
 
@@ -1515,7 +1479,7 @@ server.registerTool(
     });
   }
 );
-
+}
 
 // --- HTTP SERVER
 
@@ -1523,22 +1487,20 @@ const httpServer = createServer(async (req, res) => {
   try {
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          status: "ok",
-          service: "web-agent-mcp",
-          version: "0.3.0",
-          sessions: sessions.list()
-        })
-      );
+      res.end(JSON.stringify({ status: "ok" }));
       return;
     }
 
     if (req.url === "/mcp") {
+      const mcp = buildServer();
       const transport = new NodeStreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
       });
-      await server.connect(transport);
+      res.on("close", () => {
+        transport.close().catch(() => {});
+        mcp.close().catch(() => {});
+      });
+      await mcp.connect(transport);
       await transport.handleRequest(req, res);
       return;
     }
@@ -1562,7 +1524,6 @@ httpServer.listen(PORT, "0.0.0.0", () => {
   console.log(`Web Agent MCP v0.3.0 running on port ${PORT}`);
   console.log(`MCP endpoint: http://localhost:${PORT}/mcp`);
 });
-
 
 // --- SHUTDOWN
 
